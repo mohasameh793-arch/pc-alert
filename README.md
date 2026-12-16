@@ -1,6 +1,6 @@
 # PC Alert
 
-Control your own Windows PCs from your iPhone: full-screen alerts, live screen, mouse and keyboard, apps, volume, PowerShell, AI.
+Control your own Windows PCs from your iPhone: full-screen alerts, live screen, mouse and keyboard, apps, volume, PowerShell.
 
 Install on a PC you own (no admin needed):
 
@@ -11,8 +11,7 @@ Open PC Alert on the iPhone, on the same Wi-Fi: the PC shows up there by itself.
 **It links to the owner's iPhone only (its public key is in the code), so install it only if that is you.**
 
 - A red bar is on screen whenever the PC is being viewed, controlled, or used by the AI.
-- Screens, commands and alerts are end-to-end encrypted (ChaCha20-Poly1305). The relay can't read them. AI conversations are read by the relay and the AI provider.
-- The AI asks on the iPhone before any command that could change the PC.
+- Screens, commands and alerts are end-to-end encrypted (ChaCha20-Poly1305). The relay can't read them. There is no AI and no third-party service. AI conversations are read by the relay and the AI provider.
 - Remove it: `pc-alert --uninstall`, then `uv tool uninstall pc-alert`.
 
 It only works with the owner's private relay and iPhone app. Font: Playpen Sans Arabic (OFL).

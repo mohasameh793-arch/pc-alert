@@ -12,7 +12,7 @@ sys.path.insert(0, str(HERE))
 import aiohttp, mss
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-import ai, alert, control, wire
+import alert, control, wire
 
 DATA = Path(os.environ.get("PCALERT_DATA") or Path(os.environ["LOCALAPPDATA"]) / "PCAlert" / "data")
 CONFIG, SEEN, LOG = DATA / "config.json", DATA / "seen.json", DATA / "pcalert.log"
@@ -21,6 +21,9 @@ PIN = aiohttp.Fingerprint(bytes.fromhex("410f325253e2ec8a835999a824c6d1c98f7c8bd
 OWNER = Ed25519PublicKey.from_public_bytes(bytes.fromhex(  # only this iPhone can link a PC
     os.environ.get("PCALERT_OWNER", "c6c708b235675370a269d43accc47874c68caa28d5226b240e163b6e1a6e6a47")))
 MAIL_AGE = 8 * 86400
+VERSION = "1.3.0"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
+REPO_VER = "https://raw.githubusercontent.com/mohasameh793-arch/pc-alert/main/pyproject.toml"
+REPO_ZIP = "https://github.com/mohasameh793-arch/pc-alert/archive/main.zip"
 
 
 def log(text):
@@ -30,11 +33,37 @@ def log(text):
         f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
 
 
+def make_code():
+    import secrets
+    a = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no confusing O/0/I/1
+    return "".join(secrets.choice(a) for _ in range(8))
+
+
+def update_self():
+    """Pull a newer version from GitHub and relaunch. No clicks: runs by itself."""
+    import io, re, urllib.request, zipfile
+    raw = urllib.request.urlopen(REPO_VER, timeout=20).read().decode("utf-8", "replace")
+    m = re.search(r'version\s*=\s*"([\d.]+)"', raw)
+    if not m or tuple(int(x) for x in m.group(1).split(".")) <= tuple(int(x) for x in VERSION.split(".")):
+        return
+    log("updating %s -> %s" % (VERSION, m.group(1)))
+    z = zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(REPO_ZIP, timeout=120).read()))
+    for n in z.namelist():
+        part = re.fullmatch(r"pc-alert-main/agent/(.+[^/])", n)
+        if part:
+            dest = HERE / part.group(1)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(z.read(n))
+    log("updated, relaunching")
+    os.execv(sys.executable, [sys.executable, str(HERE / "pcalert.py")])
+
+
 def load_config():
     DATA.mkdir(parents=True, exist_ok=True)
-    if CONFIG.exists():
-        return json.loads(CONFIG.read_text())
-    config = {"key": base64.b64encode(os.urandom(32)).decode(), "name": platform.node(), "paired": False}
+    config = json.loads(CONFIG.read_text()) if CONFIG.exists() else {
+        "key": base64.b64encode(os.urandom(32)).decode(), "name": platform.node(), "paired": False}
+    if not config.get("code"):
+        config["code"] = make_code()
     save_config(config)
     return config
 
@@ -46,8 +75,7 @@ def save_config(config):
 
 
 class Notice(threading.Thread):
-    """Whoever sits at the PC always sees when the phone is watching, controlling or letting the AI work.
-    Also shows the first window. All tkinter work stays in this thread."""
+    """Shows the one window that links the iPhone. All tkinter work stays in this thread."""
 
     def __init__(self):
         super().__init__(daemon=True)
@@ -57,12 +85,6 @@ class Notice(threading.Thread):
         import tkinter as tk
         self.root = tk.Tk()
         self.root.withdraw()
-        bar = self.bar = tk.Toplevel(self.root)
-        bar.withdraw()
-        bar.overrideredirect(True)
-        bar.attributes("-topmost", True)
-        self.label = tk.Label(bar, bg="#C00D12", fg="white", font=("Segoe UI", 11, "bold"), padx=14, pady=5)
-        self.label.pack()
         self.hello = None
         self.poll()
         self.root.mainloop()
@@ -70,42 +92,36 @@ class Notice(threading.Thread):
     def poll(self):
         while not self.todo.empty():
             kind, value = self.todo.get()
-            if kind == "bar" and value:
-                self.label.config(text=value)
-                self.bar.update_idletasks()
-                self.bar.geometry("+%d+0" % ((self.bar.winfo_screenwidth() - self.bar.winfo_reqwidth()) // 2))
-                self.bar.deiconify()
-                self.bar.lift()
-            elif kind == "bar":
-                self.bar.withdraw()
-            elif kind == "hello" and value:
-                self.show_hello()
+            if kind == "hello" and value:
+                self.show_hello(value)
             elif kind == "hello" and self.hello:
                 self.hello.destroy()
                 self.hello = None
         self.root.after(150, self.poll)
 
-    def show_hello(self):
+    def show_hello(self, code):
         import tkinter as tk
         w = self.hello = tk.Toplevel(self.root, bg="#C00D12")
         w.title("PC Alert")
         w.attributes("-topmost", True)
         tk.Label(w, text="Open PC Alert on your iPhone", bg="#C00D12", fg="#FFE600",
-                 font=("Segoe UI", 22, "bold")).pack(padx=40, pady=(30, 6))
-        tk.Label(w, text="Use the same Wi-Fi as this PC. %s shows up there by itself." % platform.node(), bg="#C00D12", fg="white",
-                 font=("Segoe UI", 13)).pack(padx=40, pady=(0, 30))
+                 font=("Segoe UI", 22, "bold")).pack(padx=50, pady=(30, 4))
+        tk.Label(w, text="On the same Wi-Fi, this PC shows up by itself.", bg="#C00D12", fg="white",
+                 font=("Segoe UI", 13)).pack(padx=50)
+        tk.Label(w, text="From another network, tap Add and type this code:", bg="#C00D12", fg="white",
+                 font=("Segoe UI", 13)).pack(padx=50, pady=(14, 2))
+        tk.Label(w, text=code, bg="#C00D12", fg="#FFE600",
+                 font=("Consolas", 40, "bold")).pack(padx=50, pady=(0, 30))
 
 
 class Agent:
     def __init__(self, config, notice):
         self.config, self.notice = config, notice
         self.key = base64.b64decode(config["key"])
-        self.session = self.ws = self.screen = self.ai_task = None
+        self.session = self.ws = self.screen = None
         self.view = {"left": 0, "top": 0, "width": 1, "height": 1}
-        self.history = []
-        self.waiting = {}                 # AI model calls and owner questions: id -> Future
         self.acks = asyncio.Semaphore(0)  # screen pictures the phone has received
-        self.status = {"watching": False, "control": False, "ai": False}
+        self.status = {"watching": False, "control": False}
         self.seen = collections.deque(json.loads(SEEN.read_text()) if SEEN.exists() else [], maxlen=500)
         self.showing, self.late = asyncio.Lock(), asyncio.Lock()
         self.tasks = set()
@@ -122,8 +138,7 @@ class Agent:
             log("task failed: %r" % t.exception())
 
     def show_status(self):
-        # the owner asked for a quiet PC: only the alert message ever shows, never a "being viewed" bar
-        self.notice.todo.put(("bar", ""))
+        pass  # the owner removed the on-screen banner; only the alert message shows
 
     # ---- sending
 
@@ -138,7 +153,19 @@ class Agent:
 
     # ---- connection
 
+    async def self_update(self):
+        if os.environ.get("PCALERT_DATA"):   # not during tests, which run from the repo folder
+            return
+        await asyncio.sleep(120)
+        while True:
+            try:
+                await asyncio.to_thread(update_self)
+            except Exception as e:
+                log("update check failed: %s" % type(e).__name__)
+            await asyncio.sleep(900)   # every 15 minutes
+
     async def run(self):
+        asyncio.create_task(self.self_update())
         pause = 1
         while True:
             try:
@@ -147,7 +174,8 @@ class Agent:
                         self.ws = ws
                         self.private = X25519PrivateKey.generate()  # fresh each time, so an old link can't be repeated
                         await ws.send_str(json.dumps({"role": "pc", "token": wire.room_token(self.key), "offer": {
-                            "name": self.config["name"], "pub": self.private.public_key().public_bytes_raw().hex()}}))
+                            "name": self.config["name"], "code": self.config["code"],
+                            "pub": self.private.public_key().public_bytes_raw().hex()}}))
                         started = time.time()
                         async for msg in ws:
                             try:
@@ -160,10 +188,6 @@ class Agent:
                 log("relay: %s" % type(e).__name__)
             self.phone_gone()
             self.ws = None
-            for f in self.waiting.values():
-                if not f.done():
-                    f.set_exception(ConnectionError("connection lost"))
-            self.waiting.clear()
             await asyncio.sleep(pause)
             pause = min(pause * 2, 60)
 
@@ -188,8 +212,6 @@ class Agent:
                 return
             for item in d.get("mail", []):
                 self.spawn(self.open_mail(item))
-            if "ai_reply" in d and d.get("id") in self.waiting:
-                self.waiting.pop(d["id"]).set_result(d["ai_reply"])
         elif msg.type == aiohttp.WSMsgType.BINARY:
             if msg.data[:1] == b"H" and len(msg.data) == 17:  # phone says hello: fresh keys for this visit
                 self.phone_gone()
@@ -209,10 +231,6 @@ class Agent:
                     control.touch(d, self.view)
             elif d["do"] == "got":
                 self.acks.release()
-            elif d["do"] == "answer":
-                f = self.waiting.pop(d["q"], None)
-                if f and not f.done():
-                    f.set_result(d["yes"] is True)
             else:
                 self.spawn(self.reply(d))
 
@@ -234,7 +252,7 @@ class Agent:
     async def perform(self, d):
         do, thread = d["do"], asyncio.to_thread
         if do == "hello":
-            return {"name": self.config["name"], "volume": await thread(control.volume), "ai": self.status["ai"]}
+            return {"name": self.config["name"], "volume": await thread(control.volume)}
         if do == "volume":
             return {"volume": await thread(control.volume, d.get("level"), d.get("mute"))}
         if do == "apps":
@@ -264,12 +282,6 @@ class Agent:
             if self.status["watching"]:
                 self.screen = self.spawn(self.stream(self.view))
             return {"screens": len(views) - 1}
-        if do == "ai":
-            return {"say": await self.ask_ai(str(d["text"]))}
-        if do == "ai_stop":
-            if self.ai_task:
-                self.ai_task.cancel()
-            return None
         raise ValueError("unknown request")
 
     # ---- screen: at most two pictures on their way, so a slow phone gets fewer pictures instead of old ones
@@ -293,58 +305,6 @@ class Agent:
                 pass
             finally:
                 one.submit(sct.close)
-
-    # ---- AI
-
-    async def wait_for(self, name, timeout, send):
-        f = self.waiting[name] = asyncio.get_running_loop().create_future()
-        try:
-            await send
-            return await asyncio.wait_for(f, timeout)
-        finally:
-            self.waiting.pop(name, None)
-
-    async def ask_model(self, body):
-        name = os.urandom(6).hex()
-        return await self.wait_for(name, 130, self.ws.send_str(json.dumps({"ai": body, "id": name})))
-
-    async def ask_owner(self, question):
-        name = os.urandom(6).hex()
-        try:
-            return await self.wait_for(name, 120, self.tell(ask=question, q=name))
-        except (ConnectionError, asyncio.TimeoutError, RuntimeError):
-            return False  # nobody said yes
-
-    async def ask_ai(self, text):
-        if self.status["ai"]:
-            return "I'm still working on the last thing."
-
-        async def say(line):
-            try:
-                await self.tell(step=line)
-            except (ConnectionError, RuntimeError):
-                pass
-        self.status["ai"] = True
-        self.show_status()
-        history = self.history[:]
-        try:
-            self.ai_task = asyncio.create_task(ai.run(text, history, self.config["name"], self.ask_model,
-                                                      self.ask_owner, say, asyncio.to_thread))
-            answer = await self.ai_task
-            # keep whole conversations turns only: start at a message of the owner
-            keep = history[-30:]
-            while keep and keep[0].get("role") != "user":
-                keep.pop(0)
-            self.history = keep
-            return answer
-        except asyncio.CancelledError:
-            return "Stopped."
-        except (ConnectionError, asyncio.TimeoutError):
-            return "The AI could not be reached. Try again."
-        finally:
-            self.ai_task = None
-            self.status["ai"] = False
-            self.show_status()
 
     # ---- mail: alerts and AI jobs, also ones sent while this PC was off
 
@@ -382,8 +342,6 @@ class Agent:
                 await put_up()
                 while alert.current and alert.current.poll() is None:
                     await asyncio.sleep(1)
-        elif d["type"] == "ai":
-            await self.report(say=await self.ask_ai(str(d["text"])))
 
     async def report(self, **d):
         try:
@@ -395,8 +353,13 @@ class Agent:
 def main():
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     name = "PCAlertAgent" + ("" if "PCALERT_DATA" not in os.environ else "Test")
-    mutex = k.CreateMutexW(None, False, name)  # noqa: F841  kept until exit
-    if ctypes.get_last_error() == 183:
+    for _ in range(12):  # on a self-update relaunch the old copy may take a moment to let go
+        mutex = k.CreateMutexW(None, False, name)  # noqa: F841  kept until exit
+        if ctypes.get_last_error() != 183:
+            break
+        k.CloseHandle(mutex)
+        time.sleep(0.5)
+    else:
         return
     ctypes.windll.shcore.SetProcessDpiAwareness(2)  # real pixels on every screen, also with different zoom levels
     config = load_config()
@@ -404,7 +367,7 @@ def main():
     notice = Notice()
     notice.start()
     if not config["paired"]:
-        notice.todo.put(("hello", True))
+        notice.todo.put(("hello", config["code"]))
     asyncio.run(Agent(config, notice).run())
 
 

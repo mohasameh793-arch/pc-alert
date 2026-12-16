@@ -159,14 +159,16 @@ def touch(d, view):
     kind = d["kind"]
     at = _at(d["x"], d["y"], view) if "x" in d else None
     if kind == "move":
-        send([at])
+        send([at] if at else [])
     elif kind == "click":
         down, up = BUTTONS[d.get("button", "left")]
-        send([at] + [_mouse(down), _mouse(up)] * (2 if d.get("double") else 1))
+        send(([at] if at else []) + [_mouse(down), _mouse(up)] * (2 if d.get("double") else 1))
     elif kind in ("down", "up"):
         send([at, _mouse(BUTTONS["left"][kind == "up"])])
     elif kind == "scroll":
         send([_mouse(0x800, data=max(-1200, min(1200, int(d["dy"]))) & 0xFFFFFFFF)])
+    elif kind == "nudge":  # the phone's mouse pad: relative move, no fixed screen position
+        send([_mouse(0x0001, int(d.get("dx", 0)), int(d.get("dy", 0)))])
     elif kind == "text":
         type_text(str(d["text"])[:2000])
     elif kind == "key":
