@@ -79,10 +79,15 @@ def close_app(pid, started, force=False):
         raise ValueError("that app already closed")
     if force:
         p.kill()
-        return
+        return 0
     for hwnd, owner, _ in windows():
         if owner == p.pid:
             user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)  # WM_CLOSE: the app may ask to save
+    time.sleep(0.7)
+    if not p.is_running():
+        return 0
+    # Explorer (the desktop/taskbar) never exits, so count its leftover windows instead of the process
+    return sum(1 for _h, owner, _t in windows() if owner == p.pid)
 
 
 _installed, _installed_at = [], 0.0
