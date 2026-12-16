@@ -14,8 +14,8 @@ import ai, alert, control, wire
 
 DATA = Path(os.environ.get("PCALERT_DATA") or Path(os.environ["LOCALAPPDATA"]) / "PCAlert" / "data")
 CONFIG, SEEN, LOG = DATA / "config.json", DATA / "seen.json", DATA / "pcalert.log"
-RELAY = os.environ.get("PCALERT_RELAY", "wss://158.101.253.75:47125/ws")
-PIN = aiohttp.Fingerprint(bytes.fromhex("0746058d30f38b8fce6d31dc5a10757cf851ead608f107f4fef828105f4b3e2b"))  # the relay's own certificate
+RELAY = os.environ.get("PCALERT_RELAY", "wss://pcalert.158-101-253-75.sslip.io/ws")
+PIN = aiohttp.Fingerprint(bytes.fromhex("410f325253e2ec8a835999a824c6d1c98f7c8bddbe7be8a4df03d53b32cd7e9e"))  # the relay's own certificate
 MAIL_AGE = 8 * 86400
 
 
