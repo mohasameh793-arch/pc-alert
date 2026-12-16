@@ -1,12 +1,13 @@
 """The encrypted line between one PC and the iPhone. ios/Sources/PCAlert/Wire.swift does the same in Swift.
 
-Both sides share a 32-byte key (from the QR code). On every connection each side sends 16 random bytes;
+Both sides share a 32-byte key (made by link_key when the PC is added). On every connection each side sends 16 random bytes;
 both go into HKDF, so every session has fresh keys and nothing recorded can be replayed.
 Packet: 8-byte counter + ChaCha20-Poly1305(kind byte + data). Counters only go up.
 """
 import os
 
-from cryptography.exceptions import InvalidTag
+from cryptography.exceptions import InvalidSignature, InvalidTag
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -21,6 +22,16 @@ def derive(key, salt, info):
 def room_token(key):
     """What the relay may know: proves membership, reveals nothing about the key."""
     return derive(key, b"", b"pcalert room").hex()
+
+
+def link_key(private, phone_pub, signature, owner):
+    """A new PC and the iPhone agree on their key (X25519). The PC only accepts the owner's iPhone: it checks the signature."""
+    mine = private.public_key().public_bytes_raw()
+    try:
+        owner.verify(signature, b"pcalert link" + mine + phone_pub)
+    except InvalidSignature:
+        raise ValueError("not the owner's iPhone") from None
+    return derive(private.exchange(X25519PublicKey.from_public_bytes(phone_pub)), mine + phone_pub, b"pcalert link")
 
 
 class Session:

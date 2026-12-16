@@ -7,7 +7,8 @@ Install on a PC you own (no admin needed):
 1. `winget install astral-sh.uv` (once), then open a new terminal
 2. `uvx --from https://github.com/mohasameh793-arch/pc-alert/archive/main.zip pc-alert`
 
-It shows a QR code. Scanning it links that iPhone. Anyone who scans it gets full control of the PC, so don't share it.
+Open PC Alert on the iPhone, on the same Wi-Fi: the PC shows up there by itself. Tap Add.
+**It links to the owner's iPhone only (its public key is in the code), so install it only if that is you.**
 
 - A red bar is on screen whenever the PC is being viewed, controlled, or used by the AI.
 - Screens, commands and alerts are end-to-end encrypted (ChaCha20-Poly1305). The relay can't read them. AI conversations are read by the relay and the AI provider.

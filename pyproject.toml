@@ -1,6 +1,6 @@
 [project]
 name = "pc-alert"
-version = "1.0.0"
+version = "1.1.0"
 description = "Control your own Windows PCs from your iPhone"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -12,7 +12,6 @@ dependencies = [
   "psutil==7.2.2",
   "pycaw==20260927",
   "comtypes==1.5.0",
-  "qrcode==8.3",
 ]
 
 [project.scripts]

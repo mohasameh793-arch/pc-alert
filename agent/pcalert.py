@@ -1,21 +1,25 @@
 """PC Alert, the part that runs on each PC. Keeps one encrypted line open to the iPhone through the relay.
 
-pc-alert                      install for this user, start with Windows, show the QR code to link the iPhone
+pc-alert                      install for this user, start with Windows, wait for the iPhone to find it
 pc-alert --uninstall          remove it
-pythonw pcalert.py [--pair]   just run
+pythonw pcalert.py            just run
 """
 import asyncio, base64, collections, ctypes, json, os, platform, queue, shutil, subprocess, sys, threading, time, traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import aiohttp, mss, qrcode
+import aiohttp, mss
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 import ai, alert, control, wire
 
 DATA = Path(os.environ.get("PCALERT_DATA") or Path(os.environ["LOCALAPPDATA"]) / "PCAlert" / "data")
 CONFIG, SEEN, LOG = DATA / "config.json", DATA / "seen.json", DATA / "pcalert.log"
 RELAY = os.environ.get("PCALERT_RELAY", "wss://pcalert.158-101-253-75.sslip.io/ws")
 PIN = aiohttp.Fingerprint(bytes.fromhex("410f325253e2ec8a835999a824c6d1c98f7c8bddbe7be8a4df03d53b32cd7e9e"))  # the relay's own certificate
+OWNER = Ed25519PublicKey.from_public_bytes(bytes.fromhex(  # only this iPhone can link a PC
+    os.environ.get("PCALERT_OWNER", "c6c708b235675370a269d43accc47874c68caa28d5226b240e163b6e1a6e6a47")))
 MAIL_AGE = 8 * 86400
 
 
@@ -41,14 +45,9 @@ def save_config(config):
     tmp.replace(CONFIG)
 
 
-def pairing_text(config):
-    key = base64.urlsafe_b64encode(base64.b64decode(config["key"])).decode().rstrip("=")
-    return "PCALERT1:%s:%s" % (key, config["name"])
-
-
 class Notice(threading.Thread):
     """Whoever sits at the PC always sees when the phone is watching, controlling or letting the AI work.
-    Also shows the QR code. All tkinter work stays in this thread."""
+    Also shows the first window. All tkinter work stays in this thread."""
 
     def __init__(self):
         super().__init__(daemon=True)
@@ -64,7 +63,7 @@ class Notice(threading.Thread):
         bar.attributes("-topmost", True)
         self.label = tk.Label(bar, bg="#C00D12", fg="white", font=("Segoe UI", 11, "bold"), padx=14, pady=5)
         self.label.pack()
-        self.qr = None
+        self.hello = None
         self.poll()
         self.root.mainloop()
 
@@ -79,36 +78,22 @@ class Notice(threading.Thread):
                 self.bar.lift()
             elif kind == "bar":
                 self.bar.withdraw()
-            elif kind == "qr" and value:
-                self.show_qr(value)
-            elif kind == "qr" and self.qr:
-                self.qr.destroy()
-                self.qr = None
+            elif kind == "hello" and value:
+                self.show_hello()
+            elif kind == "hello" and self.hello:
+                self.hello.destroy()
+                self.hello = None
         self.root.after(150, self.poll)
 
-    def show_qr(self, text):
+    def show_hello(self):
         import tkinter as tk
-        w = self.qr = tk.Toplevel(self.root, bg="white")
+        w = self.hello = tk.Toplevel(self.root, bg="#C00D12")
         w.title("PC Alert")
         w.attributes("-topmost", True)
-        tk.Label(w, text="On your iPhone: PC Alert > Add PC, then scan this", bg="white",
-                 font=("Segoe UI", 14, "bold")).pack(padx=24, pady=(20, 8))
-        code = qrcode.QRCode(border=2)
-        code.add_data(text)
-        code.make()
-        grid, cell = code.get_matrix(), 9
-        c = tk.Canvas(w, width=len(grid) * cell, height=len(grid) * cell, bg="white", highlightthickness=0)
-        for y, row in enumerate(grid):
-            for x, dark in enumerate(row):
-                if dark:
-                    c.create_rectangle(x * cell, y * cell, (x + 1) * cell, (y + 1) * cell, fill="black", width=0)
-        c.pack(padx=24)
-        box = tk.Entry(w, width=64, justify="center", relief="flat", font=("Consolas", 9))
-        box.insert(0, text)
-        box.config(state="readonly")
-        box.pack(padx=24, pady=8)
-        tk.Label(w, text="This code gives full control of this PC. Don't share it.", bg="white",
-                 font=("Segoe UI", 10)).pack(pady=(0, 18))
+        tk.Label(w, text="Open PC Alert on your iPhone", bg="#C00D12", fg="#FFE600",
+                 font=("Segoe UI", 22, "bold")).pack(padx=40, pady=(30, 6))
+        tk.Label(w, text="Use the same Wi-Fi as this PC. %s shows up there by itself." % platform.node(), bg="#C00D12", fg="white",
+                 font=("Segoe UI", 13)).pack(padx=40, pady=(0, 30))
 
 
 class Agent:
@@ -161,7 +146,9 @@ class Agent:
                 async with aiohttp.ClientSession() as http:
                     async with http.ws_connect(RELAY, ssl=PIN, heartbeat=25, max_msg_size=2**21) as ws:
                         self.ws = ws
-                        await ws.send_str(json.dumps({"role": "pc", "token": wire.room_token(self.key)}))
+                        self.private = X25519PrivateKey.generate()  # fresh each time, so an old link can't be repeated
+                        await ws.send_str(json.dumps({"role": "pc", "token": wire.room_token(self.key), "offer": {
+                            "name": self.config["name"], "pub": self.private.public_key().public_bytes_raw().hex()}}))
                         started = time.time()
                         async for msg in ws:
                             try:
@@ -194,6 +181,12 @@ class Agent:
             d = json.loads(msg.data)
             if d.get("peer") is False:
                 self.phone_gone()
+            if "link" in d:  # the iPhone adds this PC: switch to the key only the two of them know
+                self.key = wire.link_key(self.private, bytes.fromhex(d["link"]["pub"]), bytes.fromhex(d["link"]["sig"]), OWNER)
+                self.config["key"] = base64.b64encode(self.key).decode()
+                self.linked()
+                await self.ws.close()
+                return
             for item in d.get("mail", []):
                 self.spawn(self.open_mail(item))
             if "ai_reply" in d and d.get("id") in self.waiting:
@@ -210,9 +203,7 @@ class Agent:
                 return
             kind, data = self.session.open(msg.data)
             if not self.config["paired"]:
-                self.config["paired"] = True
-                save_config(self.config)
-                self.notice.todo.put(("qr", None))
+                self.linked()
             d = json.loads(data)
             if d["do"] == "touch":  # in order, no waiting
                 if self.status["control"]:
@@ -225,6 +216,11 @@ class Agent:
                     f.set_result(d["yes"] is True)
             else:
                 self.spawn(self.reply(d))
+
+    def linked(self):
+        self.config["paired"] = True
+        save_config(self.config)
+        self.notice.todo.put(("hello", None))
 
     async def reply(self, d):
         try:
@@ -401,8 +397,8 @@ def main():
     alert.use(DATA)
     notice = Notice()
     notice.start()
-    if "--pair" in sys.argv or not config["paired"]:
-        notice.todo.put(("qr", pairing_text(config)))
+    if not config["paired"]:
+        notice.todo.put(("hello", True))
     asyncio.run(Agent(config, notice).run())
 
 
@@ -433,7 +429,7 @@ def setup():
         shutil.rmtree(DATA.parent, ignore_errors=True)
         print("PC Alert is removed. To delete the program files too, run: uv tool uninstall pc-alert")
         return
-    print("PC Alert lets the iPhone that scans the next QR code see and control this PC.")
+    print("PC Alert lets its owner's iPhone see and control this PC.")
     print("Only install it on a PC that is yours. A red bar shows on screen whenever it is being used.")
     if input("Install it on this PC? [y/N] ").strip().lower() not in ("y", "yes"):
         return
@@ -441,7 +437,7 @@ def setup():
     uv = os.environ.get("UV") or shutil.which("uv")
     if not uv:
         sys.exit("Install uv first:  winget install astral-sh.uv")
-    if subprocess.run([uv, "tool", "install", "--force", "--python", "3.12", os.environ.get("PCALERT_SOURCE", SOURCE)]).returncode:
+    if subprocess.run([uv, "tool", "install", "--force", "--refresh", "--python", "3.12", os.environ.get("PCALERT_SOURCE", SOURCE)]).returncode:
         sys.exit("The install did not work. Check the internet and try again.")
     tools = subprocess.run([uv, "tool", "dir"], capture_output=True, text=True, check=True).stdout.strip()
     env = Path(tools) / "pc-alert"
@@ -450,8 +446,8 @@ def setup():
     s = comtypes.client.CreateObject("WScript.Shell", dynamic=True).CreateShortcut(str(startup_link()))
     s.TargetPath, s.Arguments, s.WorkingDirectory = str(pythonw), '"%s"' % main_file, str(main_file.parent)
     s.Save()
-    subprocess.Popen([str(pythonw), str(main_file), "--pair"], cwd=main_file.parent)
-    print("Done. Scan the QR code on this screen with PC Alert on your iPhone. It starts with Windows from now on.")
+    subprocess.Popen([str(pythonw), str(main_file)], cwd=main_file.parent)
+    print("Done. Open PC Alert on your iPhone, on the same Wi-Fi: this PC shows up there by itself. It starts with Windows from now on.")
 
 
 if __name__ == "__main__":
