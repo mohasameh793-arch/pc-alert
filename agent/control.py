@@ -137,7 +137,7 @@ def volume(level=None, mute=None):
         comtypes.CoUninitialize()
 
 
-# ---- mouse and keyboard; x and y are 0-1 across the main screen
+# ---- mouse and keyboard; x and y are 0-1 across the picture the phone is looking at
 
 BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10)}
 
@@ -146,20 +146,25 @@ def _mouse(flags, x=0, y=0, data=0):
     return INPUT(0, _U(mi=MOUSEINPUT(x, y, data, flags, 0, 0)))
 
 
-def _at(x, y):
-    return _mouse(0x8001, *(round(max(0.0, min(1.0, float(v))) * 65535) for v in (x, y)))
+def _at(x, y, view):
+    """view: the part of the desktop in the picture. Windows wants 0-65535 across all screens together (0x4000)."""
+    v = [user32.GetSystemMetrics(i) for i in (76, 77, 78, 79)]  # the whole desktop: left, top, width, height
+    x = view["left"] + max(0.0, min(1.0, float(x))) * (view["width"] - 1)
+    y = view["top"] + max(0.0, min(1.0, float(y))) * (view["height"] - 1)
+    return _mouse(0xC001, round((x - v[0]) * 65535 / max(v[2] - 1, 1)), round((y - v[1]) * 65535 / max(v[3] - 1, 1)))
 
 
-def touch(d):
+def touch(d, view):
     """One action from the phone's control screen."""
     kind = d["kind"]
+    at = _at(d["x"], d["y"], view) if "x" in d else None
     if kind == "move":
-        send([_at(d["x"], d["y"])])
+        send([at])
     elif kind == "click":
         down, up = BUTTONS[d.get("button", "left")]
-        send([_at(d["x"], d["y"])] + [_mouse(down), _mouse(up)] * (2 if d.get("double") else 1))
+        send([at] + [_mouse(down), _mouse(up)] * (2 if d.get("double") else 1))
     elif kind in ("down", "up"):
-        send([_at(d["x"], d["y"]), _mouse(BUTTONS["left"][kind == "up"])])
+        send([at, _mouse(BUTTONS["left"][kind == "up"])])
     elif kind == "scroll":
         send([_mouse(0x800, data=max(-1200, min(1200, int(d["dy"]))) & 0xFFFFFFFF)])
     elif kind == "text":
@@ -170,9 +175,9 @@ def touch(d):
 
 # ---- screen
 
-def grab(sct, last, width=1440, quality=55):
-    """(JPEG bytes, raw) of the main screen, or (None, raw) when nothing changed."""
-    shot = sct.grab(primary(sct))
+def grab(sct, last, view, width=1440, quality=55):
+    """(JPEG bytes, raw) of one screen or all of them, or (None, raw) when nothing changed."""
+    shot = sct.grab(view)
     if last is not None and shot.raw == last:
         return None, last
     img = Image.frombuffer("RGB", shot.size, shot.raw, "raw", "BGRX")
@@ -183,5 +188,9 @@ def grab(sct, last, width=1440, quality=55):
     return out.getvalue(), bytes(shot.raw)
 
 
-def primary(sct):
-    return next((m for m in sct.monitors[1:] if m["left"] == 0 and m["top"] == 0), sct.monitors[1])
+def screens():
+    """[all screens together, the main one, the others...]"""
+    with mss.mss() as sct:
+        every, *each = sct.monitors
+    each.sort(key=lambda m: (m["left"], m["top"]) != (0, 0))
+    return [{k: m[k] for k in ("left", "top", "width", "height")} for m in [every] + each]

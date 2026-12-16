@@ -4,7 +4,7 @@ Control your own Windows PCs from your iPhone: full-screen alerts, live screen, 
 
 Install on a PC you own (no admin needed):
 
-1. `winget install astral-sh.uv` (once), then open a new terminal
+1. `winget install uv` (once), then open a new terminal
 2. `uvx --from https://github.com/mohasameh793-arch/pc-alert/archive/main.zip pc-alert`
 
 Open PC Alert on the iPhone, on the same Wi-Fi: the PC shows up there by itself. Tap Add.

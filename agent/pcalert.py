@@ -101,6 +101,7 @@ class Agent:
         self.config, self.notice = config, notice
         self.key = base64.b64decode(config["key"])
         self.session = self.ws = self.screen = self.ai_task = None
+        self.view = {"left": 0, "top": 0, "width": 1, "height": 1}
         self.history = []
         self.waiting = {}                 # AI model calls and owner questions: id -> Future
         self.acks = asyncio.Semaphore(0)  # screen pictures the phone has received
@@ -121,10 +122,8 @@ class Agent:
             log("task failed: %r" % t.exception())
 
     def show_status(self):
-        s = self.status
-        text = ("iPhone is controlling this PC" if s["control"] else "iPhone is viewing this screen" if s["watching"]
-                else "AI is working on this PC" if s["ai"] else "")
-        self.notice.todo.put(("bar", text))
+        # the owner asked for a quiet PC: only the alert message ever shows, never a "being viewed" bar
+        self.notice.todo.put(("bar", ""))
 
     # ---- sending
 
@@ -207,7 +206,7 @@ class Agent:
             d = json.loads(data)
             if d["do"] == "touch":  # in order, no waiting
                 if self.status["control"]:
-                    control.touch(d)
+                    control.touch(d, self.view)
             elif d["do"] == "got":
                 self.acks.release()
             elif d["do"] == "answer":
@@ -255,9 +254,16 @@ class Agent:
                 self.screen = None
             self.status.update(watching=d["on"] is True, control=d["on"] is True and d.get("control") is True)
             self.show_status()
-            if d["on"] is True:
-                self.screen = self.spawn(self.stream())
-            return None
+            if d["on"] is not True:
+                return None
+            views = await thread(control.screens)
+            n = d.get("screen", 1)
+            self.view = views[n if n in range(len(views)) else 0]
+            if self.screen:  # asked twice while we looked
+                self.screen.cancel()
+            if self.status["watching"]:
+                self.screen = self.spawn(self.stream(self.view))
+            return {"screens": len(views) - 1}
         if do == "ai":
             return {"say": await self.ask_ai(str(d["text"]))}
         if do == "ai_stop":
@@ -268,7 +274,7 @@ class Agent:
 
     # ---- screen: at most two pictures on their way, so a slow phone gets fewer pictures instead of old ones
 
-    async def stream(self):
+    async def stream(self, view):
         self.acks = asyncio.Semaphore(2)
         last = None
         loop = asyncio.get_running_loop()
@@ -278,7 +284,7 @@ class Agent:
             try:
                 while True:
                     began = time.monotonic()
-                    picture, last = await loop.run_in_executor(one, control.grab, sct, last)
+                    picture, last = await loop.run_in_executor(one, control.grab, sct, last, view, 1920 if view["width"] * view["height"] > 4_000_000 else 1440)
                     if picture:
                         await self.acks.acquire()
                         await self.send(wire.SCREEN, picture)
@@ -392,7 +398,7 @@ def main():
     mutex = k.CreateMutexW(None, False, name)  # noqa: F841  kept until exit
     if ctypes.get_last_error() == 183:
         return
-    ctypes.windll.user32.SetProcessDPIAware()
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # real pixels on every screen, also with different zoom levels
     config = load_config()
     alert.use(DATA)
     notice = Notice()

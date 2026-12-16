@@ -13,3 +13,6 @@
 !/agent/wire.py
 !/agent/handwriting.ttf
 !/agent/handwriting-OFL.txt
+!/.github/
+!/.github/workflows/
+!/.github/workflows/publish.yml

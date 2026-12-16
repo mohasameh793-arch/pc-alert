@@ -1,0 +1,16 @@
+# Puts the PC program on PyPI, so the install command is just: uvx pc-alert
+# Needs no password: PyPI trusts this workflow (PyPI > Publishing > pending publisher).
+name: publish
+on: workflow_dispatch
+permissions: {}
+jobs:
+  pypi:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - run: uv build
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
