@@ -1,0 +1,15 @@
+# Only these files are public. Everything else here can hold private keys.
+*
+!/.gitignore
+!/pyproject.toml
+!/README.md
+!/agent/
+!/agent/__init__.py
+!/agent/ai.py
+!/agent/alert.py
+!/agent/control.py
+!/agent/pcalert.py
+!/agent/winput.py
+!/agent/wire.py
+!/agent/handwriting.ttf
+!/agent/handwriting-OFL.txt
