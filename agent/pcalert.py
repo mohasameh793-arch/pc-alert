@@ -21,7 +21,7 @@ PIN = aiohttp.Fingerprint(bytes.fromhex("410f325253e2ec8a835999a824c6d1c98f7c8bd
 OWNER = Ed25519PublicKey.from_public_bytes(bytes.fromhex(  # only this iPhone can link a PC
     os.environ.get("PCALERT_OWNER", "c6c708b235675370a269d43accc47874c68caa28d5226b240e163b6e1a6e6a47")))
 MAIL_AGE = 8 * 86400
-VERSION = "1.3.1"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
+VERSION = "1.4.0"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
 REPO_VER = "https://raw.githubusercontent.com/mohasameh793-arch/pc-alert/main/pyproject.toml"
 REPO_ZIP = "https://github.com/mohasameh793-arch/pc-alert/archive/main.zip"
 
@@ -114,11 +114,49 @@ class Notice(threading.Thread):
                  font=("Consolas", 40, "bold")).pack(padx=50, pady=(0, 30))
 
 
+class Speaker(threading.Thread):
+    """Plays the audio the phone sends (16 kHz mono PCM) out of this PC's speakers."""
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.q = queue.Queue()
+        self.device = None
+
+    def feed(self, pcm):
+        self.q.put(pcm)
+
+    def set_device(self, device):
+        self.device = device  # output-device index, or None for the system default
+
+    def run(self):
+        try:
+            import sounddevice as sd
+        except Exception as e:
+            log("speaker off: %s" % type(e).__name__)
+            while True:
+                self.q.get()  # drop audio, never block the socket
+        stream, opened = None, object()
+        while True:
+            pcm = self.q.get()
+            if stream is None or self.device != opened:
+                try:
+                    if stream:
+                        stream.stop(); stream.close()
+                    stream = sd.RawOutputStream(samplerate=16000, channels=1, dtype="int16", device=self.device)
+                    stream.start(); opened = self.device
+                except Exception as e:
+                    log("speaker device failed: %s" % type(e).__name__); stream = None; continue
+            try:
+                stream.write(pcm)
+            except Exception:
+                pass
+
+
 class Agent:
     def __init__(self, config, notice):
         self.config, self.notice = config, notice
         self.key = base64.b64decode(config["key"])
         self.session = self.ws = self.screen = None
+        self.speaker = None
         self.view = {"left": 0, "top": 0, "width": 1, "height": 1}
         self.acks = asyncio.Semaphore(0)  # screen pictures the phone has received
         self.status = {"watching": False, "control": False}
@@ -223,6 +261,12 @@ class Agent:
             if self.session is None:
                 return
             kind, data = self.session.open(msg.data)
+            if kind == wire.AUDIO:
+                if self.speaker is None:
+                    self.speaker = Speaker()
+                    self.speaker.start()
+                self.speaker.feed(data)
+                return
             if not self.config["paired"]:
                 self.linked()
             d = json.loads(data)
@@ -253,6 +297,13 @@ class Agent:
         do, thread = d["do"], asyncio.to_thread
         if do == "hello":
             return {"name": self.config["name"], "volume": await thread(control.volume)}
+        if do == "speakers":
+            return {"speakers": await thread(control.output_devices)}
+        if do == "speaker":
+            if self.speaker is None:
+                self.speaker = Speaker(); self.speaker.start()
+            self.speaker.set_device(d.get("id"))
+            return {}
         if do == "volume":
             return {"volume": await thread(control.volume, d.get("level"), d.get("mute"))}
         if do == "apps":

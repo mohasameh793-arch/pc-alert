@@ -125,6 +125,19 @@ def open_url(url):
     os.startfile(url)
 
 
+# ---- audio output devices (for push-to-talk)
+
+def output_devices():
+    import sounddevice as sd
+    outs, seen = [], set()
+    for i, d in enumerate(sd.query_devices()):
+        name = d.get("name", "")
+        if d.get("max_output_channels", 0) > 0 and name and name not in seen:
+            seen.add(name)
+            outs.append({"id": i, "name": name})
+    return outs
+
+
 # ---- volume
 
 def volume(level=None, mute=None):
