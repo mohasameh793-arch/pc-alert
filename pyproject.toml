@@ -1,6 +1,6 @@
 [project]
 name = "pc-alert"
-version = "1.4.3"
+version = "1.4.4"
 description = "Control your own Windows PCs from your iPhone"
 readme = "README.md"
 requires-python = ">=3.12"
