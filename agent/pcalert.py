@@ -21,7 +21,7 @@ PIN = aiohttp.Fingerprint(bytes.fromhex("410f325253e2ec8a835999a824c6d1c98f7c8bd
 OWNER = Ed25519PublicKey.from_public_bytes(bytes.fromhex(  # only this iPhone can link a PC
     os.environ.get("PCALERT_OWNER", "c6c708b235675370a269d43accc47874c68caa28d5226b240e163b6e1a6e6a47")))
 MAIL_AGE = 8 * 86400
-VERSION = "1.4.0"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
+VERSION = "1.4.1"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
 REPO_VER = "https://raw.githubusercontent.com/mohasameh793-arch/pc-alert/main/pyproject.toml"
 REPO_ZIP = "https://github.com/mohasameh793-arch/pc-alert/archive/main.zip"
 
@@ -129,23 +129,35 @@ class Speaker(threading.Thread):
 
     def run(self):
         try:
+            import array
             import sounddevice as sd
         except Exception as e:
             log("speaker off: %s" % type(e).__name__)
             while True:
                 self.q.get()  # drop audio, never block the socket
-        stream, opened = None, object()
+        stream, opened, out_sr = None, object(), 16000
         while True:
             pcm = self.q.get()
             if stream is None or self.device != opened:
                 try:
                     if stream:
                         stream.stop(); stream.close()
-                    stream = sd.RawOutputStream(samplerate=16000, channels=1, dtype="int16", device=self.device)
-                    stream.start(); opened = self.device
+                    dev = self.device
+                    idx = dev if dev is not None else sd.default.device[1]
+                    # open at the device's own rate; WASAPI refuses a rate the device does not run at
+                    out_sr = int(sd.query_devices(idx)["default_samplerate"]) or 48000
+                    stream = sd.RawOutputStream(samplerate=out_sr, channels=1, dtype="int16", device=dev)
+                    stream.start(); opened = dev
                 except Exception as e:
                     log("speaker device failed: %s" % type(e).__name__); stream = None; continue
             try:
+                if out_sr != 16000:  # phone sends 16 kHz; nearest-sample up to the device rate
+                    src = array.array("h"); src.frombytes(pcm)
+                    n = len(src) * out_sr // 16000
+                    dst = array.array("h", bytes(2 * n))
+                    for i in range(n):
+                        dst[i] = src[i * 16000 // out_sr]
+                    pcm = dst.tobytes()
                 stream.write(pcm)
             except Exception:
                 pass
