@@ -21,7 +21,7 @@ PIN = aiohttp.Fingerprint(bytes.fromhex("410f325253e2ec8a835999a824c6d1c98f7c8bd
 OWNER = Ed25519PublicKey.from_public_bytes(bytes.fromhex(  # only this iPhone can link a PC
     os.environ.get("PCALERT_OWNER", "c6c708b235675370a269d43accc47874c68caa28d5226b240e163b6e1a6e6a47")))
 MAIL_AGE = 8 * 86400
-VERSION = "1.4.4"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
+VERSION = "1.4.5"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
 REPO_VER = "https://raw.githubusercontent.com/mohasameh793-arch/pc-alert/main/pyproject.toml"
 REPO_ZIP = "https://github.com/mohasameh793-arch/pc-alert/archive/main.zip"
 
@@ -135,6 +135,7 @@ class Speaker(threading.Thread):
             log("speaker off: %s" % type(e).__name__)
             while True:
                 self.q.get()  # drop audio, never block the socket
+
         def first_output():
             for i, d in enumerate(sd.query_devices()):
                 if d.get("max_output_channels", 0) > 0:
@@ -142,8 +143,16 @@ class Speaker(threading.Thread):
             return None
 
         stream, opened, out_sr, ch = None, object(), 16000, 1
+        pieces, loudest, where = 0, 0, ""
         while True:
-            pcm = self.q.get()
+            try:
+                pcm = self.q.get(timeout=1)
+            except queue.Empty:
+                if pieces:  # one line per talk, to tell "nothing arrived" from "played somewhere else"
+                    log("talk: %d pieces, loudest %d%%, on %s" % (pieces, loudest * 100 // 32768, where))
+                    pieces = loudest = 0
+                continue
+            pieces += 1
             if stream is None or self.device != opened:
                 try:
                     if stream:
@@ -159,12 +168,13 @@ class Speaker(threading.Thread):
                     # open at the device's own rate and channel count; it refuses anything else
                     out_sr = int(info.get("default_samplerate") or 48000)
                     stream = sd.RawOutputStream(samplerate=out_sr, channels=ch, dtype="int16", device=dev)
-                    stream.start(); opened = self.device
+                    stream.start(); opened = self.device; where = info["name"]
                 except Exception as e:
                     log("speaker device failed: %s: %s" % (type(e).__name__, str(e)[:140])); stream = None; continue
             try:
                 # phone sends mono 16 kHz; match the device rate (nearest-sample) and channels
                 src = array.array("h"); src.frombytes(pcm)
+                loudest = max(loudest, max(map(abs, src), default=0))
                 n = len(src) * out_sr // 16000
                 out = array.array("h", bytes(2 * n * ch))
                 for i in range(n):
@@ -324,6 +334,9 @@ class Agent:
         do, thread = d["do"], asyncio.to_thread
         if do == "hello":
             return {"name": self.config["name"], "volume": await thread(control.volume)}
+        if do == "note":  # the phone reports why its mic failed
+            log("phone: " + str(d["text"])[:300].replace("\n", " "))
+            return None
         if do == "speakers":
             return {"speakers": await thread(control.output_devices)}
         if do == "speaker":
