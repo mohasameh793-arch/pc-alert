@@ -21,7 +21,7 @@ PIN = aiohttp.Fingerprint(bytes.fromhex("410f325253e2ec8a835999a824c6d1c98f7c8bd
 OWNER = Ed25519PublicKey.from_public_bytes(bytes.fromhex(  # only this iPhone can link a PC
     os.environ.get("PCALERT_OWNER", "c6c708b235675370a269d43accc47874c68caa28d5226b240e163b6e1a6e6a47")))
 MAIL_AGE = 8 * 86400
-VERSION = "1.6.0"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
+VERSION = "1.6.1"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
 VIDEO_BITS = 6_000_000  # per second at most; a still screen needs far less
 REPO_VER = "https://raw.githubusercontent.com/mohasameh793-arch/pc-alert/main/pyproject.toml"
 REPO_ZIP = "https://github.com/mohasameh793-arch/pc-alert/archive/main.zip"
@@ -38,6 +38,18 @@ def make_code():
     import secrets
     a = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no confusing O/0/I/1
     return "".join(secrets.choice(a) for _ in range(8))
+
+
+def get_video():
+    """An update only brings our own files, so fetch the video library here. Until it is in, the tablet gets pictures."""
+    import importlib, importlib.util
+    if importlib.util.find_spec("av"):
+        return
+    uv = os.environ.get("UV") or shutil.which("uv") or str(Path.home() / ".local/bin/uv.exe")
+    r = subprocess.run([uv, "pip", "install", "--python", sys.executable, "--only-binary", ":all:", "av==19.1.0"], capture_output=True, text=True, timeout=600,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    importlib.invalidate_caches()
+    log("video library: " + ("installed" if r.returncode == 0 else r.stderr.strip()[-300:]))
 
 
 def update_self():
@@ -239,12 +251,16 @@ class Agent:
     async def self_update(self):
         if os.environ.get("PCALERT_DATA"):   # not during tests, which run from the repo folder
             return
-        await asyncio.sleep(120)
+        first = True
         while True:
-            try:
-                await asyncio.to_thread(update_self)
-            except Exception as e:
-                log("update check failed: %s" % type(e).__name__)
+            for job in (get_video, update_self):
+                try:
+                    if first and job is update_self:
+                        await asyncio.sleep(120)
+                    await asyncio.to_thread(job)
+                except Exception as e:
+                    log("%s failed: %s" % (job.__name__, type(e).__name__))
+            first = False
             await asyncio.sleep(900)   # every 15 minutes
 
     async def run(self):
