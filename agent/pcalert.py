@@ -4,7 +4,7 @@ pc-alert                      install for this user, start with Windows, wait fo
 pc-alert --uninstall          remove it
 pythonw pcalert.py            just run
 """
-import asyncio, base64, collections, ctypes, json, os, platform, queue, shutil, subprocess, sys, threading, time, traceback
+import asyncio, base64, collections, ctypes, json, os, platform, queue, shutil, signal, subprocess, sys, threading, time, traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -21,8 +21,9 @@ PIN = aiohttp.Fingerprint(bytes.fromhex("410f325253e2ec8a835999a824c6d1c98f7c8bd
 OWNER = Ed25519PublicKey.from_public_bytes(bytes.fromhex(  # only this iPhone can link a PC
     os.environ.get("PCALERT_OWNER", "c6c708b235675370a269d43accc47874c68caa28d5226b240e163b6e1a6e6a47")))
 MAIL_AGE = 8 * 86400
-VERSION = "1.6.1"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
+VERSION = "1.6.2"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
 VIDEO_BITS = 6_000_000  # per second at most; a still screen needs far less
+VIDEO = os.environ.get("PCALERT_VIDEO") or Path(__file__).resolve().parent / "video.py"
 REPO_VER = "https://raw.githubusercontent.com/mohasameh793-arch/pc-alert/main/pyproject.toml"
 REPO_ZIP = "https://github.com/mohasameh793-arch/pc-alert/archive/main.zip"
 
@@ -212,7 +213,7 @@ class Agent:
         self.view = {"left": 0, "top": 0, "width": 1, "height": 1}
         self.acks = asyncio.Semaphore(0)  # screen pictures the phone has received
         self.flight, self.landed = collections.deque(), asyncio.Event()  # sizes of video frames still on their way
-        self.videos = []
+        self.want_key = False
         self.status = {"watching": False, "control": False}
         self.seen = collections.deque(json.loads(SEEN.read_text()) if SEEN.exists() else [], maxlen=500)
         self.showing, self.late = asyncio.Lock(), asyncio.Lock()
@@ -349,8 +350,7 @@ class Agent:
                     self.flight.popleft()
                 self.landed.set()
             elif d["do"] == "key":  # the tablet's video player needs a full picture to start from
-                for v in self.videos:
-                    v.want_key = True
+                self.want_key = True
             else:
                 self.spawn(self.reply(d))
 
@@ -418,46 +418,60 @@ class Agent:
 
     # ---- screen: at most two pictures on their way, so a slow phone gets fewer pictures instead of old ones
 
-    async def live(self, view, width, each):
-        """Video for the tablet. Once compressed every frame must be sent, so on a slow line we wait before taking the next one."""
-        from concurrent.futures import ThreadPoolExecutor
+    async def live(self, view, width, each, card):
+        """Video for the tablet, made by a process of its own (see video.py), so nothing it does can stop this program.
+        Once compressed every frame must be sent, so on a slow line we wait before asking for the next one."""
         self.flight.clear()
-        made = []
+        ask = {"view": view, "width": width, "bits": VIDEO_BITS, "each": each, "card": card}
+        proc = await asyncio.create_subprocess_exec(sys.executable, str(VIDEO), json.dumps(ask), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                    stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        pids = [proc.pid]
 
-        def start():
-            import video  # only here: a PC where it can't load must still work with pictures
-            made.append(video.Video(view, width, VIDEO_BITS, each))
-            return made[0]
-        with ThreadPoolExecutor(1) as one:
-            loop = asyncio.get_running_loop()
-            try:
-                v = await loop.run_in_executor(one, start)
-                self.videos = made
-                log("video: %dx%d %s %s" % (v.w, v.h, v.coder.codec.name, "card" if v.graphs else "screenshots"))
-                size = v.w.to_bytes(2, "big") + v.h.to_bytes(2, "big")
-                while True:
-                    while len(self.flight) >= 10 or sum(self.flight) > VIDEO_BITS // 8 * 0.15:
-                        self.landed.clear()
-                        await self.landed.wait()
-                    full, data = await loop.run_in_executor(one, v.next)
-                    if data:
-                        self.flight.append(len(data))
-                        await self.send(wire.VIDEO, bytes([full]) + size + data)
-            finally:
-                one.submit(lambda: [v.close() for v in made])
+        async def answer(seconds):
+            async with asyncio.timeout(seconds):
+                return await proc.stdout.readexactly(int.from_bytes(await proc.stdout.readexactly(4), "big"))
+        try:
+            pids.append(int.from_bytes(await answer(20), "big"))  # python.exe in a tool folder is only a starter for the real one
+            got = json.loads(await answer(8))
+            log("video: %dx%d %s" % (got["w"], got["h"], got["how"]))
+            size = got["w"].to_bytes(2, "big") + got["h"].to_bytes(2, "big")
+            while True:
+                while len(self.flight) >= 10 or sum(self.flight) > VIDEO_BITS // 8 * 0.15:
+                    self.landed.clear()
+                    await self.landed.wait()
+                proc.stdin.write(b"k" if self.want_key else b"n")
+                self.want_key = False
+                frame = await answer(4)
+                if len(frame) > 1:
+                    self.flight.append(len(frame))
+                    await self.send(wire.VIDEO, frame[:1] + size + frame[1:])
+        finally:
+            if proc.returncode is None:
+                for pid in reversed(pids):
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except OSError:
+                        pass
 
     async def stream(self, view, width=None, video=False, each=()):
         # the tablet asks for a sharper picture than the phone needs
         width = max(640, min(2560, int(width))) if width else 1920 if view["width"] * view["height"] > 4_000_000 else 1440
-        if video:
+        card = True
+        while video:
+            began = time.monotonic()
             try:
-                await self.live(view, width, each)
-            except (ConnectionError, RuntimeError) as e:
+                await self.live(view, width, each, card)
+            except Exception as e:
                 if self.ws is None or self.ws.closed or self.session is None:
                     return
-                log("no video, sending pictures: %r" % e)
-            except Exception as e:
-                log("no video, sending pictures: %r" % e)
+                log("video stopped (%s): %r" % ("card" if card else "screenshots", e))
+            # stuck or refused: try with screenshots, then send single pictures; after a good while start over
+            if time.monotonic() - began > 30:
+                card = True
+            elif card:
+                card = False
+            else:
+                video = False
         self.acks = asyncio.Semaphore(2)
         last = None
         loop = asyncio.get_running_loop()

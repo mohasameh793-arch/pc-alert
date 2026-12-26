@@ -1,7 +1,14 @@
 """The PC's screen as live H.264 video: only what changed is sent, so it stays smooth on a slow line.
-Needs PyAV; without it, or when Windows refuses, pcalert.py keeps sending single pictures."""
+Needs PyAV; without it, or when Windows refuses, pcalert.py keeps sending single pictures.
+
+Runs as its own program (serve): Windows' screen capture can lock up for good, for example while the monitors sleep,
+and then pcalert.py ends this process and carries on. In: one byte per wanted frame, k = a full picture, n = the next.
+Out: messages with a 4-byte length: process id, then what it opened, then frames (1 = full picture + H.264)."""
 import ctypes
 import gc
+import json
+import os
+import sys
 import time
 from ctypes import wintypes
 from fractions import Fraction
@@ -61,12 +68,12 @@ def output_for(view):
 class Video:
     """Everything here must stay in one thread. next() gives one compressed frame; it paces itself."""
 
-    def __init__(self, view, width, bitrate, each=()):
-        """each: the single screens inside this view, when it shows all of them together."""
+    def __init__(self, view, width, bitrate, each=(), card=True):
+        """each: the single screens inside this view, when it shows all of them together. card=False: only screenshots."""
         self.view, self.bitrate = view, bitrate
         w = min(width, view["width"])
         self.w, self.h = w // 2 * 2, round(view["height"] * w / view["width"]) // 2 * 2
-        self.parts = [(output_for(v), v) for v in (each or [view])]
+        self.parts = [(output_for(v) if card else None, v) for v in (each or [view])]
         self.fps = FPS if len(self.parts) == 1 else FPS // 2
         self.n, self.want_key, self.last, self.graphs, self.retry, self.due = 0, True, None, [], 0, 0
         self.sct = mss.mss()
@@ -176,7 +183,43 @@ class Video:
         self.sct.close()
 
 
-if __name__ == "__main__":
+def wake_screens():
+    """Sleeping monitors give no picture. Wake them like a touch of the mouse would, and keep them on while someone watches."""
+    class Last(ctypes.Structure):
+        _fields_ = [("size", wintypes.UINT), ("tick", wintypes.DWORD)]
+    last = Last(8, 0)
+    ctypes.windll.user32.GetLastInputInfo(ctypes.byref(last))
+    ctypes.windll.kernel32.SetThreadExecutionState(0x80000002)  # until this process ends
+    if (ctypes.windll.kernel32.GetTickCount() - last.tick) & 0xFFFFFFFF > 50_000:
+        for dx in (1, -1):
+            ctypes.windll.user32.mouse_event(1, dx, 0, 0, 0)
+        time.sleep(1.5)
+
+
+def serve(ask):
+    out = os.fdopen(os.dup(1), "wb")
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # nothing else may write into the frames
+
+    def say(data):
+        out.write(len(data).to_bytes(4, "big") + data)
+        out.flush()
+    say(os.getpid().to_bytes(4, "big"))
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    wake_screens()
+    v = Video(ask["view"], ask["width"], ask["bits"], ask["each"], ask["card"])
+    say(json.dumps({"w": v.w, "h": v.h, "how": "%s %s" % (v.coder.codec.name, "card" if v.graphs else "screenshots")}).encode())
+    while want := os.read(0, 1):
+        v.want_key = v.want_key or want == b"k"
+        full, data = v.next()
+        say(bytes([full]) + data)
+
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1].startswith("{"):
+    try:
+        serve(json.loads(sys.argv[1]))
+    except OSError:
+        pass  # pcalert.py is gone
+elif __name__ == "__main__":
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     import control
     every, *each = control.screens()
@@ -202,7 +245,7 @@ if __name__ == "__main__":
         check("screen %d" % (i + 1), v, 1600)
         check("screen %d, reopened" % (i + 1), v, 2560)
     if len(each) > 1:
-        check("all", every, 2560, each).to_image().save("together.png") if "--save" in __import__("sys").argv else check("all", every, 2560, each)
+        check("all", every, 2560, each).to_image().save("together.png") if "--save" in sys.argv else check("all", every, 2560, each)
     ENCODERS[:] = [e for e in ENCODERS if e[0] == "libx264"]
     check("processor only", each[0], 1600)
     output_for = lambda v: None
