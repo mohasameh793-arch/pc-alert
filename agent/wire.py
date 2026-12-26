@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-JSON, SCREEN, AUDIO = b"J", b"S", b"A"
+JSON, SCREEN, AUDIO, VIDEO = b"J", b"S", b"A", b"V"
 
 
 def derive(key, salt, info):

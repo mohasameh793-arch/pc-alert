@@ -9,6 +9,7 @@
 !/agent/alert.py
 !/agent/control.py
 !/agent/pcalert.py
+!/agent/video.py
 !/agent/winput.py
 !/agent/wire.py
 !/agent/handwriting.ttf
