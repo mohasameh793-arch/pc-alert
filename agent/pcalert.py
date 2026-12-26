@@ -21,7 +21,7 @@ PIN = aiohttp.Fingerprint(bytes.fromhex("410f325253e2ec8a835999a824c6d1c98f7c8bd
 OWNER = Ed25519PublicKey.from_public_bytes(bytes.fromhex(  # only this iPhone can link a PC
     os.environ.get("PCALERT_OWNER", "c6c708b235675370a269d43accc47874c68caa28d5226b240e163b6e1a6e6a47")))
 MAIL_AGE = 8 * 86400
-VERSION = "1.4.5"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
+VERSION = "1.5.0"  # bumped together with pyproject.toml; the PC checks GitHub and updates itself
 REPO_VER = "https://raw.githubusercontent.com/mohasameh793-arch/pc-alert/main/pyproject.toml"
 REPO_ZIP = "https://github.com/mohasameh793-arch/pc-alert/archive/main.zip"
 
@@ -189,16 +189,21 @@ class Speaker(threading.Thread):
 
 
 class Agent:
-    def __init__(self, config, notice):
-        self.config, self.notice = config, notice
+    def __init__(self, config, notice, main=None):
+        """main: None for the iPhone's line; the tablet's line gets the iPhone's Agent and shares what must not happen twice."""
+        self.config, self.notice, self.main, self.tablet = config, notice, main, None
         self.key = base64.b64decode(config["key"])
         self.session = self.ws = self.screen = None
         self.speaker = None
+        self.held = set()
         self.view = {"left": 0, "top": 0, "width": 1, "height": 1}
         self.acks = asyncio.Semaphore(0)  # screen pictures the phone has received
         self.status = {"watching": False, "control": False}
         self.seen = collections.deque(json.loads(SEEN.read_text()) if SEEN.exists() else [], maxlen=500)
         self.showing, self.late = asyncio.Lock(), asyncio.Lock()
+        if main:
+            main.tablet = self
+            self.seen, self.showing, self.late = main.seen, main.showing, main.late
         self.tasks = set()
 
     def spawn(self, coroutine):
@@ -240,7 +245,8 @@ class Agent:
             await asyncio.sleep(900)   # every 15 minutes
 
     async def run(self):
-        asyncio.create_task(self.self_update())
+        if not self.main:
+            asyncio.create_task(self.self_update())
         pause = 1
         while True:
             try:
@@ -248,9 +254,13 @@ class Agent:
                     async with http.ws_connect(RELAY, ssl=PIN, heartbeat=25, max_msg_size=2**21) as ws:
                         self.ws = ws
                         self.private = X25519PrivateKey.generate()  # fresh each time, so an old link can't be repeated
-                        await ws.send_str(json.dumps({"role": "pc", "token": wire.room_token(self.key), "offer": {
-                            "name": self.config["name"], "code": self.config["code"],
-                            "pub": self.private.public_key().public_bytes_raw().hex()}}))
+                        hello = {"role": "pc"}
+                        if self.main:
+                            self.key = wire.tablet_key(self.main.key)
+                        else:
+                            hello["offer"] = {"name": self.config["name"], "code": self.config["code"],
+                                              "pub": self.private.public_key().public_bytes_raw().hex()}
+                        await ws.send_str(json.dumps({**hello, "token": wire.room_token(self.key)}))
                         started = time.time()
                         async for msg in ws:
                             try:
@@ -267,6 +277,8 @@ class Agent:
             pause = min(pause * 2, 60)
 
     def phone_gone(self):
+        if self.status["control"]:
+            control.let_go(self.held)
         self.session = None
         if self.screen:
             self.screen.cancel()
@@ -279,10 +291,12 @@ class Agent:
             d = json.loads(msg.data)
             if d.get("peer") is False:
                 self.phone_gone()
-            if "link" in d:  # the iPhone adds this PC: switch to the key only the two of them know
+            if "link" in d and not self.main:  # the iPhone adds this PC: switch to the key only the two of them know
                 self.key = wire.link_key(self.private, bytes.fromhex(d["link"]["pub"]), bytes.fromhex(d["link"]["sig"]), OWNER)
                 self.config["key"] = base64.b64encode(self.key).decode()
                 self.linked()
+                if self.tablet and self.tablet.ws:
+                    await self.tablet.ws.close()  # its key follows this one
                 await self.ws.close()
                 return
             for item in d.get("mail", []):
@@ -309,7 +323,7 @@ class Agent:
             d = json.loads(data)
             if d["do"] == "touch":  # in order, no waiting
                 if self.status["control"]:
-                    control.touch(d, self.view)
+                    control.touch(d, self.view, self.held)
             elif d["do"] == "got":
                 self.acks.release()
             else:
@@ -363,6 +377,8 @@ class Agent:
                 self.screen = None
             self.status.update(watching=d["on"] is True, control=d["on"] is True and d.get("control") is True)
             self.show_status()
+            if not self.status["control"]:
+                control.let_go(self.held)
             if d["on"] is not True:
                 return None
             views = await thread(control.screens)
@@ -371,13 +387,15 @@ class Agent:
             if self.screen:  # asked twice while we looked
                 self.screen.cancel()
             if self.status["watching"]:
-                self.screen = self.spawn(self.stream(self.view))
+                self.screen = self.spawn(self.stream(self.view, d.get("width")))
             return {"screens": len(views) - 1}
         raise ValueError("unknown request")
 
     # ---- screen: at most two pictures on their way, so a slow phone gets fewer pictures instead of old ones
 
-    async def stream(self, view):
+    async def stream(self, view, width=None):
+        # the tablet asks for a sharper picture than the phone needs
+        width = max(640, min(2560, int(width))) if width else 1920 if view["width"] * view["height"] > 4_000_000 else 1440
         self.acks = asyncio.Semaphore(2)
         last = None
         loop = asyncio.get_running_loop()
@@ -387,7 +405,7 @@ class Agent:
             try:
                 while True:
                     began = time.monotonic()
-                    picture, last = await loop.run_in_executor(one, control.grab, sct, last, view, 1920 if view["width"] * view["height"] > 4_000_000 else 1440)
+                    picture, last = await loop.run_in_executor(one, control.grab, sct, last, view, width)
                     if picture:
                         await self.acks.acquire()
                         await self.send(wire.SCREEN, picture)
@@ -459,7 +477,11 @@ def main():
     notice.start()
     if not config["paired"]:
         notice.todo.put(("hello", config["code"]))
-    asyncio.run(Agent(config, notice).run())
+
+    async def both():
+        phone = Agent(config, notice)
+        await asyncio.gather(phone.run(), Agent(config, notice, phone).run())
+    asyncio.run(both())
 
 
 # ---- install

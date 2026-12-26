@@ -4,7 +4,7 @@ from ctypes import wintypes
 
 import mss, psutil
 from PIL import Image
-from winput import INPUT, MOUSEINPUT, _U, hotkey, send, type_text
+from winput import INPUT, MOUSEINPUT, _U, hold, hotkey, send, type_text
 
 user32 = ctypes.WinDLL("user32")
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
@@ -157,7 +157,7 @@ def volume(level=None, mute=None):
 
 # ---- mouse and keyboard; x and y are 0-1 across the picture the phone is looking at
 
-BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10)}
+BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}
 
 
 def _mouse(flags, x=0, y=0, data=0):
@@ -172,8 +172,8 @@ def _at(x, y, view):
     return _mouse(0xC001, round((x - v[0]) * 65535 / max(v[2] - 1, 1)), round((y - v[1]) * 65535 / max(v[3] - 1, 1)))
 
 
-def touch(d, view):
-    """One action from the phone's control screen."""
+def touch(d, view, held):
+    """One action from the phone's control screen. held: the keys and mouse button this device is holding right now."""
     kind = d["kind"]
     at = _at(d["x"], d["y"], view) if "x" in d else None
     if kind == "move":
@@ -182,6 +182,7 @@ def touch(d, view):
         down, up = BUTTONS[d.get("button", "left")]
         send(([at] if at else []) + [_mouse(down), _mouse(up)] * (2 if d.get("double") else 1))
     elif kind in ("down", "up"):
+        (held.add if kind == "down" else held.discard)("mouse")
         send([at, _mouse(BUTTONS["left"][kind == "up"])])
     elif kind == "scroll":
         send([_mouse(0x800, data=max(-1200, min(1200, int(d["dy"]))) & 0xFFFFFFFF)])
@@ -191,6 +192,20 @@ def touch(d, view):
         type_text(str(d["text"])[:2000])
     elif kind == "key":
         hotkey(str(d["key"])[:40])
+    elif kind == "hold":  # a real keyboard on the tablet: every key down and up as it happens
+        name, down = str(d["key"])[:12], d["down"] is True
+        hold(name, down)
+        (held.add if down else held.discard)(name)
+
+
+def let_go(held):
+    """The device left while holding something: never leave Ctrl or the mouse button stuck on the PC."""
+    while held:
+        name = held.pop()
+        if name == "mouse":
+            send([_mouse(BUTTONS["left"][1])])
+        else:
+            hold(name, False)
 
 
 # ---- screen

@@ -37,8 +37,11 @@ VK = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "c
       "[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE,
       "playpause": 0xB3, "next": 0xB0, "prev": 0xB1, "stop": 0xB2,
       "volup": 0xAF, "voldown": 0xAE, "mute": 0xAD}
+VK.update({"rshift": 0xA1, "rctrl": 0xA3, "ralt": 0xA5, "rwin": 0x5C, "apps": 0x5D, "numlock": 0x90, "scrolllock": 0x91,
+           "num*": 0x6A, "num+": 0x6B, "num-": 0x6D, "num.": 0x6E, "num/": 0x6F, "\\2": 0xE2})
+VK.update({f"num{i}": 0x60 + i for i in range(10)})
 VK.update({f"f{i}": 0x6F + i for i in range(1, 25)})
-EXTENDED_VK = {0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5B}
+EXTENDED_VK = {0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5B, 0x5C, 0x5D, 0xA3, 0xA5, 0x6F, 0x90}
 
 
 def vk_of(name):
@@ -61,6 +64,14 @@ def parse(combo):
 def _key(vk, up=False):
     flags = (KEYUP if up else 0) | (EXTENDED if vk in EXTENDED_VK else 0)
     return INPUT(1, _U(ki=KEYBDINPUT(vk, 0, flags, 0, 0)))
+
+
+def hold(name, down):
+    """One real key going down or up, with its scan code, so games and the PC's own keyboard language see it."""
+    vk = vk_of(name)
+    k = _key(vk, not down)
+    k.u.ki.wScan = user32.MapVirtualKeyW(vk, 0)
+    send([k])
 
 
 def send(inputs):

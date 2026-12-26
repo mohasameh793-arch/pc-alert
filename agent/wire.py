@@ -24,6 +24,11 @@ def room_token(key):
     return derive(key, b"", b"pcalert room").hex()
 
 
+def tablet_key(key):
+    """The Android tablet's own key for the same PC, so it and the iPhone each get their own room on the relay."""
+    return derive(key, b"", b"pcalert tablet")
+
+
 def link_key(private, phone_pub, signature, owner):
     """A new PC and the iPhone agree on their key (X25519). The PC only accepts the owner's iPhone: it checks the signature."""
     mine = private.public_key().public_bytes_raw()
